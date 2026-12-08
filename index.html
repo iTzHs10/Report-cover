@@ -3593,6 +3593,67 @@
     let isSharingInProgress = false;
 
     const TELEGRAM_BOT_USERNAME = "itzhs10_bot";
+    // بعد نشر السيرفر على Render، ضع رابطه هنا (مثال: https://telegram-miniapp-export.onrender.com)
+    const EXPORT_API_BASE = "https://REPLACE-WITH-YOUR-RENDER-URL.onrender.com";
+
+    // يرفع الملف إلى السيرفر؛ السيرفر يتحقق من Telegram initData ويرسله إلى محادثة المستخدم مع البوت.
+    function sendExportToBot(blob, fileName, kind) {
+      return new Promise((resolve, reject) => {
+        const apiBase = String(EXPORT_API_BASE || "").trim().replace(/\/+$/, "");
+        if (!apiBase || /REPLACE-WITH-YOUR-RENDER-URL/i.test(apiBase)) {
+          reject(new Error("EXPORT_SERVER_NOT_CONFIGURED"));
+          return;
+        }
+        const tg = window.Telegram && window.Telegram.WebApp;
+        const initData = tg && typeof tg.initData === "string" ? tg.initData : "";
+        if (!initData) {
+          reject(new Error("OPEN_FROM_TELEGRAM_BOT"));
+          return;
+        }
+        if (!blob || !blob.size) {
+          reject(new Error("EMPTY_EXPORT_FILE"));
+          return;
+        }
+
+        const form = new FormData();
+        form.append("file", blob, fileName);
+        form.append("kind", kind || "file");
+
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", apiBase + "/send-export", true);
+        xhr.timeout = 120000;
+        xhr.setRequestHeader("X-Telegram-Init-Data", initData);
+        xhr.onload = () => {
+          let data = {};
+          try { data = JSON.parse(xhr.responseText || "{}"); } catch (e) {}
+          if (xhr.status >= 200 && xhr.status < 300 && data.ok) {
+            resolve(data);
+          } else {
+            const detail = data.detail || data.message || "EXPORT_SEND_FAILED";
+            reject(new Error(String(detail)));
+          }
+        };
+        xhr.onerror = () => reject(new Error("NETWORK_ERROR"));
+        xhr.ontimeout = () => reject(new Error("UPLOAD_TIMEOUT"));
+        xhr.onabort = () => reject(new Error("UPLOAD_CANCELLED"));
+        xhr.send(form);
+      });
+    }
+
+    function showExportSendError(err) {
+      const message = String(err && err.message || "");
+      if (message === "EXPORT_SERVER_NOT_CONFIGURED") {
+        showToast("باقي ربط رابط السيرفر بعد نشره على Render");
+      } else if (message === "OPEN_FROM_TELEGRAM_BOT" || message.includes("TELEGRAM_INIT_DATA")) {
+        showToast("افتح التطبيق من زر البوت داخل Telegram ثم أعد المحاولة");
+      } else if (message.includes("chat not found") || message.includes("bot can't initiate") || message.includes("bot was blocked")) {
+        showToast("اضغط Start في محادثة البوت أولاً ثم أعد المحاولة");
+      } else if (message.includes("FILE_TOO_LARGE")) {
+        showToast("حجم الملف أكبر من الحد المسموح (20 MB)");
+      } else {
+        showToast("تعذر إرسال الملف إلى البوت. تحقق من اتصال الإنترنت وحاول مجدداً");
+      }
+    }
 
     // يبني اسم الملف بنفس اسم التقرير تماماً (مع تنظيف الرموز الممنوعة في أنظمة الملفات فقط)
     function buildSafeFileName(ext) {
@@ -4208,31 +4269,19 @@
         pdf.addImage(jpgDataUrl, "JPEG", 0, 0, 210, 297, undefined, "FAST");
         const rawPdfBlob = pdf.output("blob");
         const pdfBlob = new Blob([rawPdfBlob], { type: "application/pdf" });
-        const pdfDataUrl = await blobToCleanDataUrl(pdfBlob, "application/pdf");
-        const imgBlob = dataUrlToBlob(jpgDataUrl);
         const fileName = buildSafeFileName("pdf");
 
         activeExportToken = null;
-        setExportLoading(false);
-
-        if (!isMobileEmbeddedWebView()) {
-          downloadBlobDirectly(pdfBlob, fileName);
-          showToast(`تم تحميل «${fileName}» في التنزيلات بنجاح ✅`);
+        setExportLoading(true, "جاري إرسال ملف PDF إلى محادثة البوت...", "لا تغلق التطبيق حتى يكتمل الإرسال");
+        try {
+          await sendExportToBot(pdfBlob, fileName, "pdf");
+          setExportLoading(false);
+          showToast(`تم إرسال «${fileName}» إلى محادثة البوت بنجاح ✅`);
           haptic("success");
-          return;
+        } catch (sendErr) {
+          setExportLoading(false);
+          showExportSendError(sendErr);
         }
-
-        openExportFallbackModal({
-          pdfBlob,
-          pdfDataUrl,
-          imgBlob,
-          imgDataUrl: jpgDataUrl,
-          imgExt: "jpg",
-          previewDataUrl: jpgDataUrl,
-          fileName,
-          kind: "pdf"
-        });
-        haptic("success");
       } catch (err) {
         activeExportToken = null;
         setExportLoading(false);
@@ -4289,30 +4338,19 @@
         releaseCanvas(canvas);
         canvas = null;
 
-        const imgDataUrl = await blobToCleanDataUrl(imgBlob, imgMime);
         const fileName = buildSafeFileName(imgExt);
 
         activeExportToken = null;
-        setExportLoading(false);
-
-        if (!isMobileEmbeddedWebView()) {
-          downloadBlobDirectly(imgBlob, fileName);
-          showToast(`تم حفظ «${fileName}» في التنزيلات بنجاح ✅`);
+        setExportLoading(true, "جاري إرسال الصورة إلى محادثة البوت...", "لا تغلق التطبيق حتى يكتمل الإرسال");
+        try {
+          await sendExportToBot(imgBlob, fileName, "image");
+          setExportLoading(false);
+          showToast(`تم إرسال «${fileName}» إلى محادثة البوت بنجاح ✅`);
           haptic("success");
-          return;
+        } catch (sendErr) {
+          setExportLoading(false);
+          showExportSendError(sendErr);
         }
-
-        openExportFallbackModal({
-          pdfBlob: null,
-          pdfDataUrl: "",
-          imgBlob,
-          imgDataUrl,
-          imgExt,
-          previewDataUrl: imgDataUrl || previewJpgUrl,
-          fileName,
-          kind: "png"
-        });
-        haptic("success");
       } catch (err) {
         activeExportToken = null;
         setExportLoading(false);
